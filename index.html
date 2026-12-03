@@ -12,8 +12,8 @@
     <!-- ===== Plugins ===== -->
     <script src="https://unpkg.com/@jspsych/plugin-html-button-response@2"></script>
     <script src="https://unpkg.com/@jspsych/plugin-survey-html-form@2"></script>
-    <!-- DataPipe (OSF): grava os dados no seu componente do OSF -->
-    <script src="https://unpkg.com/@jspsych-contrib/plugin-pipe"></script>
+    <!-- DataPipe: grava os dados no Google Drive via extensão jsPsych v8 -->
+    <script src="https://unpkg.com/@jspsych/extension-pipe@0.2.0"></script>
 
     <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@400;700;900&display=swap" rel="stylesheet">
     <style>
@@ -333,20 +333,84 @@ const PT = (window.jsPsychModule && window.jsPsychModule.ParameterType)
     ? window.jsPsychModule.ParameterType
     : { STRING:"STRING", INT:"INT", FLOAT:"FLOAT", BOOL:"BOOL", HTML_STRING:"HTML_STRING" };
 
+// useDataPipe e saveSucceeded precisam existir antes do initJsPsych
+// porque o on_save da extensão atualiza saveSucceeded e renderiza o agradecimento.
+const useDataPipe = DATAPIPE_ID
+    && DATAPIPE_ID !== "COLE_SEU_ID_DO_DATAPIPE_AQUI"
+    && DATAPIPE_ID !== "COLE_SEU_ID_DE_PILOTO_AQUI";
+let saveSucceeded = null;   // null = ainda salvando; true = ok; false = falhou
+
+function renderAgradecimento(sucesso) {
+    const corpo = `
+        <p style="color:#cfd6e2;line-height:1.6;text-align:left;">
+            Obrigado de verdade pelo seu tempo, pela sua atenção e por participar deste projeto.
+            O que você respondeu hoje vai ajudar a entender como jogos de azar disfarçados de brincadeira
+            afetam os jovens — e a criar formas de <strong>proteger outros adolescentes</strong> desses truques.
+            A sua contribuição é muito importante para a pesquisa.</p>
+        <p style="font-size:.8rem;color:#8892a6;margin-top:22px;">
+            Código do participante: <strong style="color:var(--accent);">${participant.id}</strong></p>`;
+
+    let html;
+    if (useDataPipe && sucesso === false) {
+        html = `<div style="text-align:center;">
+            <h1 style="color:var(--primary);">Quase lá…</h1>
+            <p style="color:#cfd6e2;line-height:1.6;">Não conseguimos enviar as suas respostas pela internet
+            (a conexão pode ter falhado).</p>
+            <p style="color:#cfd6e2;line-height:1.6;"><strong>Por favor, avise o professor ou aplicador</strong>
+            antes de fechar esta página.</p>
+            <button id="dl-backup" class="copy-btn" type="button" style="margin-top:10px;">Salvar backup</button>
+            ${corpo}</div>`;
+    } else {
+        const linhaEnvio = useDataPipe
+            ? `<p style="color:#cfd6e2;line-height:1.6;">As suas respostas foram <strong>enviadas com sucesso</strong>.</p>`
+            : ``;
+        html = `<div style="text-align:center;">
+            <h1>Muito obrigado! 🎉</h1>
+            ${linhaEnvio}${corpo}
+            <div class="logo-footer">
+                <img class="ppga" src="${PPGA_LOGO}" alt="PPGA UNOESC">
+                <img class="ladec" src="${LADEC_LOGO}" alt="LaDEC — Laboratório de Decisão, Estratégia e Comportamento">
+            </div>
+            <p style="font-size:.8rem;color:#8892a6;">Você já pode encerrar.</p></div>`;
+    }
+
+    const alvo = document.querySelector('#jspsych-content') || document.body;
+    alvo.innerHTML = html;
+    const b = document.querySelector('#dl-backup');
+    if (b) b.addEventListener('click', () => {
+        const dados = jsPsych.data.get().csv();
+        const blob = new Blob([dados], { type: 'text/csv' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = participant.id + '.csv';
+        a.click();
+        b.innerText = "Backup salvo ✓";
+    });
+}
+
+const extensionsPipe = useDataPipe ? [{
+    type: jsPsychExtensionPipe,
+    params: {
+        experiment_id: DATAPIPE_ID,
+        filename: () => participant.id + ".csv",
+        format: "csv",
+        wait_message: `<p style="color:#cfd6e2;padding:40px;">Enviando respostas… Por favor, não feche esta página.</p>`,
+        done_message: ``,   // renderAgradecimento cuida da tela final
+        on_save: (result) => {
+            saveSucceeded = result && result.ok;
+            renderAgradecimento(saveSucceeded);
+        }
+    }
+}] : [];
+
 const jsPsych = initJsPsych({
+    extensions: extensionsPipe,
     on_finish: function () {
-        // Tela final, exibida após o participante tocar em "Encerrar".
-        // Traz as logos institucionais (PPGA + LaDEC) no rodapé.
-        const alvo = document.querySelector('#jspsych-content') || document.body;
-        alvo.innerHTML = `<div style="text-align:center;padding:36px 18px;">
-                <h1 style="color:var(--gold);">Pronto!</h1>
-                <p style="color:#cfd6e2;line-height:1.6;">Obrigado por participar.
-                Você já pode encerrar quando quiser.</p>
-                <div class="logo-footer">
-                    <img class="ppga" src="${PPGA_LOGO}" alt="PPGA UNOESC">
-                    <img class="ladec" src="${LADEC_LOGO}" alt="LaDEC — Laboratório de Decisão, Estratégia e Comportamento">
-                </div>
-            </div>`;
+        // Só chega aqui se useDataPipe for false (sem extensão),
+        // pois com a extensão o on_save já renderizou a tela.
+        if (!useDataPipe) {
+            renderAgradecimento(null);
+        }
     }
 });
 
@@ -1099,75 +1163,10 @@ const bet = {
     score_in: () => runningScore
 };
 
-/* Salvamento no OSF via DataPipe */
-/* Tela final: adapta-se ao resultado do envio.
-   - Envio OK  → agradecimento e confirmação.
-   - Envio falhou (rede/escola) → NÃO afirma sucesso; oferece salvar o backup
-     para não perder o dado. Nunca mente para o participante.
-   - Sem DataPipe (produção em placeholder) → encerramento neutro. */
-const agradecimento = {
-    type: jsPsychHtmlButtonResponse,
-    stimulus: () => {
-        const corpo = `
-            <p style="color:#cfd6e2;line-height:1.6;text-align:left;">
-                Obrigado de verdade pelo seu tempo, pela sua atenção e por participar deste projeto.
-                O que você respondeu hoje vai ajudar a entender como jogos de azar disfarçados de brincadeira
-                afetam os jovens — e a criar formas de <strong>proteger outros adolescentes</strong> desses truques.
-                A sua contribuição é muito importante para a pesquisa.</p>
-            <p style="font-size:.8rem;color:#8892a6;margin-top:22px;">
-                Código do participante: <strong style="color:var(--accent);">${participant.id}</strong></p>`;
-
-        if (useDataPipe && saveSucceeded === false) {
-            // Falha real de envio
-            return `<div style="text-align:center;">
-                <h1 style="color:var(--primary);">Quase lá…</h1>
-                <p style="color:#cfd6e2;line-height:1.6;">Não conseguimos enviar as suas respostas pela internet
-                (a conexão pode ter falhado).</p>
-                <p style="color:#cfd6e2;line-height:1.6;"><strong>Por favor, avise o professor ou aplicador</strong>
-                antes de fechar esta página.</p>
-                <button id="dl-backup" class="copy-btn" type="button" style="margin-top:10px;">Salvar backup</button>
-                ${corpo}</div>`;
-        }
-        // Sucesso (ou modo sem envio, onde não se promete envio)
-        const linhaEnvio = useDataPipe
-            ? `<p style="color:#cfd6e2;line-height:1.6;">As suas respostas foram <strong>enviadas com sucesso</strong>.</p>`
-            : ``;
-        return `<div style="text-align:center;">
-            <h1>Muito obrigado! 🎉</h1>
-            ${linhaEnvio}${corpo}
-            <p style="font-size:.8rem;color:#8892a6;">Você já pode encerrar.</p></div>`;
-    },
-    choices: ["Encerrar"],
-    on_load: () => {
-        const b = document.querySelector('#dl-backup');
-        if (b) b.addEventListener('click', () => {
-            jsPsych.data.get().localSave('csv', participant.id + '.csv');
-            b.innerText = "Backup salvo ✓";
-        });
-    }
-};
-
-/* Salvamento no OSF via DataPipe.
-   Em modo piloto usa o ID de piloto — dados de teste jamais devem cair no
-   mesmo componente do OSF que a coleta real. */
-const useDataPipe = DATAPIPE_ID
-    && DATAPIPE_ID !== "COLE_SEU_ID_DO_DATAPIPE_AQUI"
-    && DATAPIPE_ID !== "COLE_SEU_ID_DE_PILOTO_AQUI";
-let saveSucceeded = null;   // null = não tentou; true = ok; false = falhou
-const save_data = {
-    type: jsPsychPipe,
-    action: "save",
-    experiment_id: DATAPIPE_ID,
-    filename: () => participant.id + ".csv",
-    data_string: () => jsPsych.data.get().csv(),
-    on_finish: (data) => {
-        // O plugin-pipe grava o resultado da requisição. Consideramos sucesso
-        // se não houve erro registrado. (Estrutura pode variar entre versões;
-        // por isso o teste é tolerante.)
-        const falhou = data && (data.success === false || data.error || (data.response && data.response.error));
-        saveSucceeded = !falhou;
-    }
-};
+/* A tela de agradecimento é renderizada pela função renderAgradecimento(),
+   definida junto ao initJsPsych acima. A extensão jsPsychExtensionPipe
+   chama on_save ao concluir o upload; on_save invoca renderAgradecimento.
+   Sem DataPipe, renderAgradecimento é chamada diretamente pelo on_finish. */
 
 /* =====================================================================
    CHECAGEM DE MANIPULAÇÃO
@@ -1603,8 +1602,8 @@ const debrief = {
 const timeline = [consent, gacs_t1, infe_a, infe_b, infe_c, sociodemo, instrucoes, ...spinTimeline, bet, gacs_t2, manipulation_check];
 if (PILOT_MODE) timeline.push(pilot_feedback);   // só para avaliadores
 timeline.push(debrief);                          // debriefing + botão "Concluir"
-if (useDataPipe) timeline.push(save_data);       // envio ocorre APÓS o Concluir
-timeline.push(agradecimento);                    // confirmação de envio + agradecimento
+// A extensão jsPsychExtensionPipe salva automaticamente no on_finish do jsPsych
+// e renderiza a tela de agradecimento via on_save. Nenhum trial adicional necessário.
 
 jsPsych.run(timeline);
 </script>
